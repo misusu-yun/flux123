@@ -809,142 +809,133 @@ type queuedCandidate struct {
 }
 
 func (dp *Dispatcher) dispatchForAccount(ctx context.Context, acc *panAcc, rt *AccountRuntime) {
-	for ctx.Err() == nil {
-		ts := util.Now()
-		if rt.CooldownUntil > ts {
-			_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = 'breaker', updated_at = ? WHERE id = ?`, ts, acc.id)
-			return
+	ts := util.Now()
+	if rt.CooldownUntil > ts {
+		_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = 'breaker', updated_at = ? WHERE id = ?`, ts, acc.id)
+		return
+	}
+	var inFlight int
+	_ = dp.db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM magnets WHERE state IN ('submitting', 'downloading') AND pan_account_id = ?`, acc.id).Scan(&inFlight)
+	rt.InFlight = inFlight
+	freeSlots := rt.Cap - rt.Foreign - inFlight
+	if freeSlots <= 0 {
+		st := "idle"
+		if inFlight > 0 {
+			st = "running"
 		}
-		var inFlight int
-		_ = dp.db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM magnets WHERE state IN ('submitting', 'downloading') AND pan_account_id = ?`, acc.id).Scan(&inFlight)
-		rt.InFlight = inFlight
-		freeSlots := rt.Cap - rt.Foreign - inFlight
-		if freeSlots <= 0 {
-			st := "idle"
-			if inFlight > 0 {
-				st = "running"
-			}
-			_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = ?, updated_at = ? WHERE id = ?`, st, ts, acc.id)
-			return
-		}
+		_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = ?, updated_at = ? WHERE id = ?`, st, ts, acc.id)
+		return
+	}
 
-		batchSize := dp.cfg.GetInt("submit_batch_size")
-		if batchSize < 1 {
-			batchSize = 1
-		} else if batchSize > 10 {
-			batchSize = 10
-		}
-		if batchSize > freeSlots {
-			batchSize = freeSlots
-		}
+	batchSize := dp.cfg.GetInt("submit_batch_size")
+	if batchSize < 1 {
+		batchSize = 1
+	} else if batchSize > 10 {
+		batchSize = 10
+	}
+	if batchSize > freeSlots {
+		batchSize = freeSlots
+	}
 
-		// 1. 快车道：按批次取 queued
-		var batch []queuedCandidate
-		rows, err := dp.db.SQL.QueryContext(ctx,
-			`SELECT m.id, m.title, m.magnet, m.attempts
-			 FROM magnets m
-			 LEFT JOIN sources s ON s.id = m.source_id
-			 WHERE m.state = 'queued' AND (m.retry_at = 0 OR m.retry_at <= ?)
-			   AND (COALESCE(s.target_pan_id, 0) = 0 OR s.target_pan_id = ?)
-			 ORDER BY (CASE WHEN COALESCE(s.target_pan_id, 0) = ? THEN 0 ELSE 1 END) ASC,
-			          m.pinned DESC, m.priority ASC, COALESCE(NULLIF(m.enqueued_at,0), m.created_at) ASC, m.id ASC
-			 LIMIT ?`,
-			ts, acc.id, acc.id, batchSize,
-		)
-		if err == nil {
-			for rows.Next() {
-				var c queuedCandidate
-				if rows.Scan(&c.id, &c.title, &c.magnet, &c.attempts) == nil {
-					batch = append(batch, c)
-				}
-			}
-			rows.Close()
-		}
-
-		fromState := StateQueued
-		slowLane := 0
-		if len(batch) == 0 {
-			// 2. 快车道为空时，单线集中下载低速等待区（slow_wait）
-			slowCap := dp.cfg.GetInt("slow_concurrency")
-			if slowCap < 1 {
-				slowCap = 1
-			}
-			var slowActive int
-			_ = dp.db.SQL.QueryRowContext(ctx,
-				`SELECT COUNT(*) FROM magnets WHERE state IN ('submitting', 'downloading') AND pan_account_id = ? AND slow_lane = 1`,
-				acc.id,
-			).Scan(&slowActive)
-			if slowActive < slowCap {
-				var c queuedCandidate
-				err = dp.db.SQL.QueryRowContext(ctx,
-					`SELECT m.id, m.title, m.magnet, m.attempts
-					 FROM magnets m
-					 LEFT JOIN sources s ON s.id = m.source_id
-					 WHERE m.state = 'slow_wait' AND (m.retry_at = 0 OR m.retry_at <= ?)
-					   AND (COALESCE(s.target_pan_id, 0) = 0 OR s.target_pan_id = ?)
-					 ORDER BY (CASE WHEN COALESCE(s.target_pan_id, 0) = ? THEN 0 ELSE 1 END) ASC,
-					          m.pinned DESC, m.priority ASC, COALESCE(NULLIF(m.enqueued_at,0), m.created_at) ASC, m.id ASC
-					 LIMIT 1`,
-					ts, acc.id, acc.id,
-				).Scan(&c.id, &c.title, &c.magnet, &c.attempts)
-				if err == nil {
-					fromState = StateSlowWait
-					slowLane = 1
-					batch = append(batch, c)
-				}
+	// 1. 快车道：每轮最多取 batchSize 条，提交完即返回，保证下一轮立刻执行 refreshView + reconcileAccount
+	var batch []queuedCandidate
+	rows, err := dp.db.SQL.QueryContext(ctx,
+		`SELECT m.id, m.title, m.magnet, m.attempts
+		 FROM magnets m
+		 LEFT JOIN sources s ON s.id = m.source_id
+		 WHERE m.state = 'queued' AND (m.retry_at = 0 OR m.retry_at <= ?)
+		   AND (COALESCE(s.target_pan_id, 0) = 0 OR s.target_pan_id = ?)
+		 ORDER BY (CASE WHEN COALESCE(s.target_pan_id, 0) = ? THEN 0 ELSE 1 END) ASC,
+		          m.pinned DESC, m.priority ASC, COALESCE(NULLIF(m.enqueued_at,0), m.created_at) ASC, m.id ASC
+		 LIMIT ?`,
+		ts, acc.id, acc.id, batchSize,
+	)
+	if err == nil {
+		for rows.Next() {
+			var c queuedCandidate
+			if rows.Scan(&c.id, &c.title, &c.magnet, &c.attempts) == nil {
+				batch = append(batch, c)
 			}
 		}
+		rows.Close()
+	}
 
-		if len(batch) == 0 {
-			st := "idle"
-			if inFlight > 0 {
-				st = "running"
+	fromState := StateQueued
+	slowLane := 0
+	if len(batch) == 0 {
+		// 2. 快车道为空时，单线集中下载低速等待区（slow_wait）
+		slowCap := dp.cfg.GetInt("slow_concurrency")
+		if slowCap < 1 {
+			slowCap = 1
+		}
+		var slowActive int
+		_ = dp.db.SQL.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM magnets WHERE state IN ('submitting', 'downloading') AND pan_account_id = ? AND slow_lane = 1`,
+			acc.id,
+		).Scan(&slowActive)
+		if slowActive < slowCap {
+			var c queuedCandidate
+			err = dp.db.SQL.QueryRowContext(ctx,
+				`SELECT m.id, m.title, m.magnet, m.attempts
+				 FROM magnets m
+				 LEFT JOIN sources s ON s.id = m.source_id
+				 WHERE m.state = 'slow_wait' AND (m.retry_at = 0 OR m.retry_at <= ?)
+				   AND (COALESCE(s.target_pan_id, 0) = 0 OR s.target_pan_id = ?)
+				 ORDER BY (CASE WHEN COALESCE(s.target_pan_id, 0) = ? THEN 0 ELSE 1 END) ASC,
+				          m.pinned DESC, m.priority ASC, COALESCE(NULLIF(m.enqueued_at,0), m.created_at) ASC, m.id ASC
+				 LIMIT 1`,
+				ts, acc.id, acc.id,
+			).Scan(&c.id, &c.title, &c.magnet, &c.attempts)
+			if err == nil {
+				fromState = StateSlowWait
+				slowLane = 1
+				batch = append(batch, c)
 			}
-			_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = ?, updated_at = ? WHERE id = ?`, st, ts, acc.id)
-			return
 		}
+	}
 
-		effInterval := dp.cfg.GetFloat("submit_interval_sec")
-		if rt.DynamicInterval > effInterval {
-			effInterval = rt.DynamicInterval
+	if len(batch) == 0 {
+		st := "idle"
+		if inFlight > 0 {
+			st = "running"
 		}
-		if effInterval > 0 && rt.LastSubmitMs > 0 {
-			elapsedMs := time.Now().UnixMilli() - rt.LastSubmitMs
-			needMs := int64(effInterval * 1000)
-			if waitMs := needMs - elapsedMs; waitMs > 0 {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Duration(waitMs) * time.Millisecond):
-				}
-			}
-		}
+		_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = ?, updated_at = ? WHERE id = ?`, st, ts, acc.id)
+		return
+	}
 
-		if len(batch) == 1 {
-			if !dp.submitOne(ctx, acc, rt, batch[0].id, batch[0].title, batch[0].magnet, batch[0].attempts, fromState, slowLane) {
+	effInterval := dp.cfg.GetFloat("submit_interval_sec")
+	if rt.DynamicInterval > effInterval {
+		effInterval = rt.DynamicInterval
+	}
+	if effInterval > 0 && rt.LastSubmitMs > 0 {
+		elapsedMs := time.Now().UnixMilli() - rt.LastSubmitMs
+		needMs := int64(effInterval * 1000)
+		if waitMs := needMs - elapsedMs; waitMs > 0 {
+			select {
+			case <-ctx.Done():
 				return
+			case <-time.After(time.Duration(waitMs) * time.Millisecond):
 			}
-		} else {
-			// 123 接口限制「种子任务不可批量提交」，按 batch 逐条平滑提交
-			for idx, item := range batch {
-				if idx > 0 {
-					eff := dp.cfg.GetFloat("submit_interval_sec")
-					if rt.DynamicInterval > eff {
-						eff = rt.DynamicInterval
-					}
-					if eff < 0.8 {
-						eff = 0.8
-					}
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(time.Duration(eff * float64(time.Second))):
-					}
-				}
-				if !dp.submitOne(ctx, acc, rt, item.id, item.title, item.magnet, item.attempts, fromState, slowLane) {
-					return
-				}
+		}
+	}
+
+	for idx, item := range batch {
+		if idx > 0 {
+			eff := dp.cfg.GetFloat("submit_interval_sec")
+			if rt.DynamicInterval > eff {
+				eff = rt.DynamicInterval
 			}
+			if eff < 0.8 {
+				eff = 0.8
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Duration(eff * float64(time.Second))):
+			}
+		}
+		if !dp.submitOne(ctx, acc, rt, item.id, item.title, item.magnet, item.attempts, fromState, slowLane) {
+			return
 		}
 	}
 }
