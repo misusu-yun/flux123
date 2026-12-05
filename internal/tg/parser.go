@@ -13,7 +13,11 @@ var (
 	urlRe        = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
 	torrentURLRe = regexp.MustCompile(`(?i)\.torrent(?:$|[?"])|/Download/`)
 	mikanURLRe   = regexp.MustCompile(`(?i)/Home/Episode/`)
-	htmlTagRe    = regexp.MustCompile(`</?(?:code|b|i)>`)
+	htmlTagRe     = regexp.MustCompile(`</?(?:code|b|i)>`)
+	bangumiRe     = regexp.MustCompile(`番组\s*[:：]\s*#?\s*([^\n]+)`)
+	subgroupRe    = regexp.MustCompile(`发布组\s*[:：]\s*#?\s*([^\n]+)`)
+	releaseTimeRe = regexp.MustCompile(`发布时间\s*[:：]\s*#?\s*([^\n]+)`)
+	sizeFieldRe   = regexp.MustCompile(`大小\s*[:：]\s*#?\s*([^\n]+)`)
 )
 
 type ParsedMagnet struct {
@@ -28,8 +32,7 @@ type ParsedMagnet struct {
 	MikanURL    string
 }
 
-func extractField(text, label string) string {
-	re := regexp.MustCompile(label + `\s*[:：]\s*#?\s*([^\n]+)`)
+func extractField(text string, re *regexp.Regexp) string {
 	m := re.FindStringSubmatch(text)
 	if len(m) < 2 {
 		return ""
@@ -74,10 +77,10 @@ func ParseMessage(text string, links []string) []ParsedMagnet {
 	if title == "" {
 		title = found[0][0]
 	}
-	bangumi := extractField(text, "番组")
-	subgroup := extractField(text, "发布组")
-	releaseTime := extractField(text, "发布时间")
-	sizeBytes := util.ParseSize(extractField(text, "大小"))
+	bangumi := extractField(text, bangumiRe)
+	subgroup := extractField(text, subgroupRe)
+	releaseTime := extractField(text, releaseTimeRe)
+	sizeBytes := util.ParseSize(extractField(text, sizeFieldRe))
 
 	var urls []string
 	for _, u := range links {

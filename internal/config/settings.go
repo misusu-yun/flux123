@@ -26,7 +26,7 @@ var Defaults = map[string]any{
 	"queue_paused":            false,
 	"max_in_flight":           10,
 	"submit_batch_size":       5,
-	"submit_interval_sec":     0.5,
+	"submit_interval_sec":     0.8,
 	"active_poll_sec":         2,
 	"max_retries":             3,
 	"stall_hours":             72,
@@ -36,7 +36,7 @@ var Defaults = map[string]any{
 	"scan_batch_interval_sec": 1.5,
 	"reconcile_interval_sec":  600,
 	"fast_probe_enabled":      true,
-	"fast_probe_sec":          12,
+	"fast_probe_sec":          15,
 	"slow_concurrency":        1,
 	"slow_stall_min":          60,
 }

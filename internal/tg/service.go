@@ -345,6 +345,7 @@ func (s *Service) runLoop(ctx context.Context, apiID int, apiHash, proxyURL stri
 				case <-ticker.C:
 					s.mu.RLock()
 					authed := s.authorized
+					lastRec := s.lastReconcile
 					s.mu.RUnlock()
 					if !authed {
 						if st2, err := client.Auth().Status(runCtx); err == nil && st2.Authorized {
@@ -354,7 +355,7 @@ func (s *Service) runLoop(ctx context.Context, apiID int, apiHash, proxyURL stri
 						}
 						continue
 					}
-					if util.Now()-s.lastReconcile >= int64(s.cfg.GetInt("reconcile_interval_sec")) {
+					if util.Now()-lastRec >= int64(s.cfg.GetInt("reconcile_interval_sec")) {
 						s.reconcileAll(runCtx, client)
 					}
 				}

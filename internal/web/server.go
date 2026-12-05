@@ -866,7 +866,11 @@ func (s *Server) handlePanPatch(w http.ResponseWriter, r *http.Request) {
 		if *body.Enabled {
 			v = 1
 		}
-		_, _ = s.db.Exec(r.Context(), `UPDATE pan_accounts SET enabled = ?, updated_at = ? WHERE id = ?`, v, util.Now(), id)
+		if *body.Enabled {
+			_, _ = s.db.Exec(r.Context(), `UPDATE pan_accounts SET enabled = ?, updated_at = ? WHERE id = ?`, v, util.Now(), id)
+		} else {
+			_, _ = s.db.Exec(r.Context(), `UPDATE pan_accounts SET enabled = 0, status = 'idle', updated_at = ? WHERE id = ?`, util.Now(), id)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -877,7 +881,12 @@ func (s *Server) handlePanDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "无效 ID")
 		return
 	}
+	ts := util.Now()
 	_, _ = s.db.Exec(r.Context(), `UPDATE sources SET target_pan_id = 0 WHERE target_pan_id = ?`, id)
+	_, _ = s.db.Exec(r.Context(),
+		`UPDATE magnets SET state = CASE WHEN slow_lane = 1 THEN 'slow_wait' ELSE 'queued' END, pan_account_id = 0, task_id = 0, speed = 0, updated_at = ? WHERE pan_account_id = ? AND state IN ('submitting', 'downloading')`,
+		ts, id,
+	)
 	_, _ = s.db.Exec(r.Context(), `DELETE FROM pan_accounts WHERE id = ?`, id)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -978,7 +987,10 @@ func (s *Server) handleMagnetsList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var total int
-	_ = s.db.SQL.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM magnets m"+where, args...).Scan(&total)
+	if err := s.db.SQL.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM magnets m"+where, args...).Scan(&total); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 
 	qArgs := append(append([]any{}, args...), pageSize, (page-1)*pageSize)
 	rows, err := s.db.SQL.QueryContext(r.Context(),

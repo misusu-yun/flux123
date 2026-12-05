@@ -62,9 +62,16 @@ type Client struct {
 }
 
 func NewClient() *Client {
+	return NewClientWithBaseURL(DriveBase, &http.Client{Timeout: 20 * time.Second})
+}
+
+func NewClientWithBaseURL(baseURL string, hc *http.Client) *Client {
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
 	return &Client{
-		baseURL: DriveBase,
-		http:    &http.Client{Timeout: 20 * time.Second},
+		baseURL: strings.TrimRight(baseURL, "/"),
+		http:    hc,
 	}
 }
 

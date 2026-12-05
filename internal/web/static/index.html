@@ -43,7 +43,7 @@
 </header>
 
 <main class="container">
-  <div id="alerts" hidden></div>
+  <div id="alerts" class="alerts-wrap" hidden></div>
 
   <!-- 总览 -->
   <section id="view-dashboard" class="view active">
@@ -59,27 +59,39 @@
     <div id="stat-cards" class="stats-grid"></div>
     <div class="grid2">
       <div class="card">
-        <div class="card-head"><h2>下载中 <span id="overall" class="muted"></span></h2></div>
+        <div class="card-head">
+          <h2>下载中 <span id="active-count" class="badge info" hidden>0</span></h2>
+          <span id="overall" class="muted mono-num"></span>
+        </div>
         <div id="active-list" class="list"></div>
       </div>
       <div class="card">
-        <div class="card-head"><h2>即将提交</h2></div>
+        <div class="card-head">
+          <h2>即将提交 <span id="upcoming-count" class="badge" hidden>0</span></h2>
+          <span class="muted">快车道优先顺序</span>
+        </div>
         <div id="upcoming-list" class="list"></div>
       </div>
     </div>
     <div class="grid2">
       <div class="card">
-        <div class="card-head"><h2>最近完成</h2></div>
+        <div class="card-head">
+          <h2>最近完成</h2>
+          <span class="muted">最新入盘记录</span>
+        </div>
         <div id="recent-list" class="list"></div>
       </div>
       <div class="card">
-        <div class="card-head"><h2>系统动态</h2></div>
+        <div class="card-head">
+          <h2>系统动态</h2>
+          <button type="button" class="btn small ghost" data-jump-tab="logs">查看完整日志</button>
+        </div>
         <div id="events-list" class="events"></div>
       </div>
     </div>
   </section>
 
-  <!-- 账号与频道（Apple 分组卡片） -->
+  <!-- 账号与频道（Apple 三栏分组卡片） -->
   <section id="view-accounts" class="view">
     <div class="section-head centered-head">
       <div class="title-with-eye">
@@ -94,17 +106,17 @@
 
     <div class="lanes-grid">
       <div class="lane">
-        <div class="group-title">Telegram 账号</div>
+        <div class="group-title">Telegram 账号 <span id="lane-tg-count" class="group-pill" hidden></span></div>
         <div id="tg-account-grid" class="account-grid"></div>
       </div>
 
       <div class="lane">
-        <div class="group-title">监听频道与群组</div>
+        <div class="group-title">监听频道与群组 <span id="lane-src-count" class="group-pill">0</span></div>
         <div id="sources-grid" class="account-grid"></div>
       </div>
 
       <div class="lane">
-        <div class="group-title">123 云盘账号</div>
+        <div class="group-title">123 云盘账号 <span id="lane-pan-count" class="group-pill">0</span></div>
         <div id="pan-accounts-grid" class="account-grid"></div>
       </div>
     </div>
@@ -126,13 +138,13 @@
             <option value="">全部</option>
             <option value="new">未排队</option>
             <option value="queued">排队中</option>
-            <option value="slow_wait">低速等待区</option>
+            <option value="slow_wait">低速等待</option>
             <option value="downloading,submitting">下载中</option>
             <option value="done">已完成</option>
             <option value="failed">失败</option>
             <option value="cancelled">已取消</option>
             <option value="ignored">已忽略</option>
-            <option value="removed">任务被删除</option>
+            <option value="removed">任务已删</option>
           </select>
         </label>
         <label>来源
@@ -146,9 +158,9 @@
         <datalist id="bangumi-list"></datalist>
         <label>发布组 <input name="subgroup" list="subgroup-list" placeholder="发布组"></label>
         <datalist id="subgroup-list"></datalist>
-        <label>关键词 <input name="q" placeholder="标题 / hash"></label>
+        <label>关键词 <input name="q" placeholder="标题 / Hash"></label>
         <label>体积 (GB)
-          <span class="range"><input name="min_gb" type="number" step="0.1" min="0" placeholder="最小"> - <input name="max_gb" type="number" step="0.1" min="0" placeholder="最大"></span>
+          <span class="range"><input name="min_gb" type="number" step="0.1" min="0" placeholder="最小"><span>-</span><input name="max_gb" type="number" step="0.1" min="0" placeholder="最大"></span>
         </label>
         <label>排序
           <select name="sort">
@@ -164,19 +176,28 @@
         </div>
       </form>
       <div class="toolbar">
-        <button type="button" id="bulk-enqueue" class="btn primary">选中加入队列</button>
-        <button type="button" id="bulk-dequeue" class="btn">移出队列</button>
-        <button type="button" id="bulk-ignore" class="btn">忽略选中</button>
-        <span class="sep"></span>
-        <button type="button" id="filter-enqueue" class="btn accent">一键全部下载（当前筛选）</button>
-        <span id="lib-total" class="muted" style="margin-left:auto"></span>
+        <div class="toolbar-group">
+          <button type="button" id="bulk-enqueue" class="btn primary">选中加入队列</button>
+          <button type="button" id="bulk-dequeue" class="btn">移出队列</button>
+          <button type="button" id="bulk-ignore" class="btn">忽略选中</button>
+        </div>
+        <div class="toolbar-group toolbar-right">
+          <span id="lib-total" class="muted mono-num"></span>
+          <button type="button" id="filter-enqueue" class="btn accent">一键全部下载（当前筛选）</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table class="table" id="lib-table">
           <thead>
             <tr>
-              <th><input type="checkbox" id="lib-check-all"></th>
-              <th>状态</th><th>标题</th><th>频道</th><th>番组</th><th>体积</th><th>进度</th><th>操作</th>
+              <th class="col-check"><input type="checkbox" id="lib-check-all" aria-label="全选"></th>
+              <th class="col-center">状态</th>
+              <th>标题</th>
+              <th>频道</th>
+              <th>番组</th>
+              <th class="col-right">体积</th>
+              <th class="col-center">进度</th>
+              <th class="col-center">操作</th>
             </tr>
           </thead>
           <tbody></tbody>
@@ -184,7 +205,7 @@
       </div>
       <div class="pager">
         <button type="button" id="lib-prev" class="btn small">上一页</button>
-        <span id="lib-page-info" class="muted"></span>
+        <span id="lib-page-info" class="muted mono-num"></span>
         <button type="button" id="lib-next" class="btn small">下一页</button>
       </div>
     </div>
@@ -194,21 +215,30 @@
   <section id="view-queue" class="view">
     <div class="section-head centered-head">
       <h1>下载队列</h1>
-      <p class="sub" id="queue-sub">正在调度与等待提交的任务</p>
+      <p class="sub" id="queue-sub">快车道优先探测秒存，超时任务自动进入低速等待区单线攻坚</p>
       <div class="head-actions">
         <button type="button" id="queue-toggle" class="btn primary">暂停队列</button>
       </div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>下载中 / 提交中</h2></div>
+      <div class="card-head">
+        <h2>下载中 / 提交中 <span id="q-active-count" class="badge info" hidden>0</span></h2>
+        <span id="q-active-speed" class="muted mono-num"></span>
+      </div>
       <div id="q-active" class="list"></div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>排队中（快车道） <span id="q-count" class="muted"></span></h2></div>
+      <div class="card-head">
+        <h2>排队中（快车道） <span id="q-count" class="badge" hidden>0</span></h2>
+        <span class="muted">支持置顶优先探测</span>
+      </div>
       <div id="q-queued" class="list"></div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>低速等待区（单线集中下载） <span id="q-slow-count" class="muted"></span></h2></div>
+      <div class="card-head">
+        <h2>低速等待区（单线集中下载） <span id="q-slow-count" class="badge warn" hidden>0</span></h2>
+        <span class="muted">快车道清空后逐条集中带宽下载</span>
+      </div>
       <div id="q-slow" class="list"></div>
     </div>
   </section>
@@ -217,7 +247,7 @@
   <section id="view-failures" class="view">
     <div class="section-head centered-head">
       <h1>失败任务</h1>
-      <p class="sub">可重新入队、忽略或清理 123 云盘任务记录</p>
+      <p class="sub">可重新入队、忽略或清理 123 云盘残留任务记录</p>
       <div class="head-actions">
         <button type="button" id="fail-retry-all" class="btn primary">全部重试</button>
         <button type="button" id="fail-ignore-all" class="btn">全部忽略</button>
@@ -226,7 +256,14 @@
     <div class="card">
       <div class="table-wrap">
         <table class="table" id="fail-table">
-          <thead><tr><th>标题</th><th>失败原因</th><th>尝试次数</th><th>操作</th></tr></thead>
+          <thead>
+            <tr>
+              <th>标题</th>
+              <th>失败原因</th>
+              <th class="col-center">尝试次数</th>
+              <th class="col-center">操作</th>
+            </tr>
+          </thead>
           <tbody></tbody>
         </table>
       </div>
@@ -237,9 +274,9 @@
   <section id="view-logs" class="view">
     <div class="section-head centered-head">
       <h1>运行日志</h1>
-      <p class="sub">实时查看调度流水、123 限流探测与后端运行日志</p>
+      <p class="sub">实时查看调度流水、123 限流探测与后端运行输出</p>
       <div class="head-actions">
-        <select id="log-level" class="btn" style="padding:6px 12px">
+        <select id="log-level" class="select-pill" aria-label="日志级别过滤">
           <option value="">全部级别</option>
           <option value="info">Info</option>
           <option value="warn">Warn</option>
@@ -249,11 +286,17 @@
       </div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>调度流水</h2></div>
+      <div class="card-head">
+        <h2>调度流水</h2>
+        <span id="log-events-count" class="muted mono-num"></span>
+      </div>
       <div id="log-events" class="log-terminal"></div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>进程标准输出（最近 400 行）</h2></div>
+      <div class="card-head">
+        <h2>进程标准输出（最近 400 行）</h2>
+        <span id="log-runtime-count" class="muted mono-num"></span>
+      </div>
       <pre id="log-runtime" class="log-terminal"></pre>
     </div>
   </section>
@@ -262,69 +305,107 @@
   <section id="view-settings" class="view">
     <div class="section-head centered-head">
       <h1>调度策略</h1>
-      <p class="sub">全局并发、重试退避、空间下限与扫描间隔</p>
+      <p class="sub">全局并发、快慢车道探测、重试退避与扫描间隔</p>
     </div>
     <div class="card narrow-card">
-      <form id="policy-form" class="policy-grid">
-        <label class="inline-check"><input name="realtime_auto_download" type="checkbox"> 实时新消息自动入队下载（关闭后仅入库，不自动下载）</label>
-        <label class="inline-check"><input name="fast_probe_enabled" type="checkbox"> 开启秒存优先探测（超过探测时间未完成则自动取消并移入低速等待区，释放名额继续筛秒存）</label>
-        <label>单批合并提交数（1–10）
-          <input name="submit_batch_size" type="number" min="1" max="10">
-          <span class="field-hint">把 N 条磁力合并为 1 次解析 + 1 次提交（推荐 5）。调大可成倍提速并减少请求次数</span>
-        </label>
-        <label>两批提交间隔（秒，支持小数）
-          <input name="submit_interval_sec" type="number" min="0" max="60" step="0.1">
-          <span class="field-hint">每次提交的最小间隔（推荐 0.5，可试 0.2 或 0）。若触发 123 限流会自动临时翻倍降速</span>
-        </label>
-        <label>有任务轮询间隔（秒）
-          <input name="active_poll_sec" type="number" min="1" max="30">
-          <span class="field-hint">下载中多久向 123 刷新一次进度并补位新任务（推荐 2 秒，越小补位越快）</span>
-        </label>
-        <label>秒存探测等待（秒）
-          <input name="fast_probe_sec" type="number" min="5" max="300">
-          <span class="field-hint">提交后超过此秒数仍未完成（且进度 &lt; 80%）则移入低速区（推荐 10–15 秒）</span>
-        </label>
-        <label>单账号最大并发名额
-          <input name="max_in_flight" type="number" min="1" max="50">
-          <span class="field-hint">同时挂在单个 123 账号上的任务上限（受 123 服务端上限 10 约束）</span>
-        </label>
-        <label>低速等待区并发数
-          <input name="slow_concurrency" type="number" min="1" max="10">
-          <span class="field-hint">快车道全筛完后，低速区同时下载条数（推荐 1，集中全部带宽下一条）</span>
-        </label>
-        <label>低速区无进度超时（分钟）
-          <input name="slow_stall_min" type="number" min="0">
-          <span class="field-hint">低速区单条连续无字节增长超时后跳过（推荐 60 分钟，0 为不超时）</span>
-        </label>
-        <label>最大失败重试次数
-          <input name="max_retries" type="number" min="0" max="20">
-          <span class="field-hint">单条任务在 123 失败后的自动重试次数（不含限流/网络波动）</span>
-        </label>
-        <label>常规无进度取消（小时）
-          <input name="stall_hours" type="number" min="0">
-          <span class="field-hint">未开秒存探测时，下载中任务长期无进度的超时取消时间（0 为不取消）</span>
-        </label>
-        <label>最低剩余空间保护（GB）
-          <input name="min_free_gb" type="number" min="0">
-          <span class="field-hint">123 账号剩余空间低于此值时自动暂停提交</span>
-        </label>
-        <label>连续失败熔断次数
-          <input name="breaker_failures" type="number" min="1">
-          <span class="field-hint">同一账号连续提交失败达到此次数后暂停提交（默认 10 次）</span>
-        </label>
-        <label>熔断冷却时间（分钟）
-          <input name="breaker_cooldown_min" type="number" min="1">
-          <span class="field-hint">触发连续失败熔断后的暂停时长（默认 30 分钟）</span>
-        </label>
-        <label>历史扫描每批间隔（秒）
-          <input name="scan_batch_interval_sec" type="number" min="0.2" step="0.1">
-          <span class="field-hint">扫描 Telegram 历史消息每 100 条的停顿间隔，过快易触发 TG FloodWait</span>
-        </label>
-        <label>实时对账间隔（秒）
-          <input name="reconcile_interval_sec" type="number" min="60">
-          <span class="field-hint">定期向 Telegram 补拉水位线之后遗漏消息的周期（默认 600 秒）</span>
-        </label>
-        <div class="policy-actions"><button type="submit" class="btn primary">保存策略</button></div>
+      <form id="policy-form" class="policy-form">
+        <div class="policy-section">
+          <div class="policy-section-title">核心行为</div>
+          <div class="switch-list">
+            <label class="switch-card">
+              <span class="switch-text">
+                <strong>实时新消息自动入队下载</strong>
+                <span>关闭后仅入库归档，需在磁力库手动入队</span>
+              </span>
+              <input name="realtime_auto_download" type="checkbox">
+            </label>
+            <label class="switch-card">
+              <span class="switch-text">
+                <strong>开启秒存优先探测</strong>
+                <span>超过探测等待仍未完成（进度 &lt; 80%）则取消并移入低速等待区，释放名额继续筛秒存</span>
+              </span>
+              <input name="fast_probe_enabled" type="checkbox">
+            </label>
+          </div>
+        </div>
+
+        <div class="policy-section">
+          <div class="policy-section-title">快慢车道与限流参数</div>
+          <div class="policy-grid">
+            <label>单轮提交上限（1–10）
+              <input name="submit_batch_size" type="number" min="1" max="10">
+              <span class="field-hint">每轮异步补位最多连续解析并逐条提交 N 条任务（推荐 5），控制单轮耗时以免阻塞状态刷新</span>
+            </label>
+            <label>单条提交间隔（秒，支持小数）
+              <input name="submit_interval_sec" type="number" min="0" max="60" step="0.1">
+              <span class="field-hint">每次提交之间的最小间隔（推荐 0.8）。触发 123 限流会自动冷却 45s 并临时倍增降速</span>
+            </label>
+            <label>活跃轮询间隔（秒）
+              <input name="active_poll_sec" type="number" min="1" max="30">
+              <span class="field-hint">有任务下载或排队时，多久向 123 刷新一次进度并触发补位（推荐 2 秒）</span>
+            </label>
+            <label>秒存探测等待（秒）
+              <input name="fast_probe_sec" type="number" min="5" max="300">
+              <span class="field-hint">快车道提交后超过此秒数仍未完成且进度 &lt; 80% 则移入低速等待区（推荐 15 秒）</span>
+            </label>
+            <label>低速等待区并发数
+              <input name="slow_concurrency" type="number" min="1" max="10">
+              <span class="field-hint">快车道清空后，低速区同时下载条数（推荐 1，集中全部带宽逐条攻坚）</span>
+            </label>
+            <label>低速区无进度超时（分钟）
+              <input name="slow_stall_min" type="number" min="0">
+              <span class="field-hint">低速区单条连续无字节增长超时后标记失败跳过（推荐 60 分钟，0 为不超时）</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="policy-section">
+          <div class="policy-section-title">并发名额与容错保护</div>
+          <div class="policy-grid">
+            <label>单账号最大并发名额
+              <input name="max_in_flight" type="number" min="1" max="50">
+              <span class="field-hint">单个 123 账号同时运行的任务上限（实际受 123 服务端上限 10 约束）</span>
+            </label>
+            <label>最低剩余空间保护（GB）
+              <input name="min_free_gb" type="number" min="0">
+              <span class="field-hint">123 账号剩余空间低于此值时自动暂停向该账号提交</span>
+            </label>
+            <label>最大失败重试次数
+              <input name="max_retries" type="number" min="0" max="20">
+              <span class="field-hint">单条任务在 123 失败后的自动退避重试次数（不含限流/网络波动）</span>
+            </label>
+            <label>常规无进度取消（小时）
+              <input name="stall_hours" type="number" min="0">
+              <span class="field-hint">未开秒存探测时，下载中任务长期无字节增长的超时取消时间（0 为不取消）</span>
+            </label>
+            <label>连续失败熔断次数
+              <input name="breaker_failures" type="number" min="1">
+              <span class="field-hint">同一账号连续提交失败达到此次数后进入熔断暂停（默认 10 次）</span>
+            </label>
+            <label>熔断冷却时间（分钟）
+              <input name="breaker_cooldown_min" type="number" min="1">
+              <span class="field-hint">触发连续失败熔断后的暂停时长（默认 30 分钟）</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="policy-section">
+          <div class="policy-section-title">Telegram 扫描与补漏</div>
+          <div class="policy-grid">
+            <label>历史扫描每批间隔（秒）
+              <input name="scan_batch_interval_sec" type="number" min="0.2" step="0.1">
+              <span class="field-hint">扫描 Telegram 历史消息每 100 条的停顿间隔，过快易触发 TG FloodWait</span>
+            </label>
+            <label>实时对账间隔（秒）
+              <input name="reconcile_interval_sec" type="number" min="60">
+              <span class="field-hint">定期向 Telegram 补拉水位线之后遗漏消息的周期（默认 600 秒）</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="policy-actions">
+          <button type="submit" class="btn primary">保存策略</button>
+        </div>
       </form>
     </div>
   </section>

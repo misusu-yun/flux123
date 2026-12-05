@@ -222,7 +222,10 @@ func (dp *Dispatcher) StatusSummary() map[string]any {
 		totalInFlight += rt.InFlight
 		totalCap += rt.Cap
 		totalForeign += rt.Foreign
-		perAcc[id] = *rt
+		cp := *rt
+		cp.RunningMap = nil
+		cp.FailedMap = nil
+		perAcc[id] = cp
 	}
 	return map[string]any{
 		"last_tick":        dp.lastTick,
@@ -273,7 +276,10 @@ func (dp *Dispatcher) Tick(ctx context.Context, startup bool) {
 
 func (dp *Dispatcher) tickAccount(ctx context.Context, acc panAcc, ts int64, startup bool) {
 	rt := dp.getRT(acc.id)
+	dp.mu.Lock()
 	rt.LastTick = ts
+	lastConfigAt := rt.LastConfigAt
+	dp.mu.Unlock()
 
 	if acc.token == "" || (acc.tokenExp > 0 && acc.tokenExp < ts) {
 		if !dp.reloginIfPossible(ctx, &acc, rt, ts) {
@@ -309,8 +315,10 @@ func (dp *Dispatcher) tickAccount(ctx context.Context, acc panAcc, ts int64, sta
 		}
 	}
 
-	if ts-rt.LastConfigAt >= ConfigRefreshSec {
+	if ts-lastConfigAt >= ConfigRefreshSec {
+		dp.mu.Lock()
 		rt.LastConfigAt = ts
+		dp.mu.Unlock()
 		if maxRun, err := dp.pan.OfflineConfig(ctx, acc.token); err == nil {
 			acc.maxRun = maxRun
 			_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET max_run = ?, updated_at = ? WHERE id = ?`, maxRun, ts, acc.id)
@@ -319,7 +327,6 @@ func (dp *Dispatcher) tickAccount(ctx context.Context, acc panAcc, ts int64, sta
 
 	// 计算本账号正在跑的任务
 	activeRows := dp.loadActiveForAccount(ctx, acc.id)
-	rt.InFlight = len(activeRows)
 	capVal := dp.cfg.GetInt("max_in_flight")
 	if acc.maxRun < capVal {
 		capVal = acc.maxRun
@@ -327,12 +334,16 @@ func (dp *Dispatcher) tickAccount(ctx context.Context, acc panAcc, ts int64, sta
 	if capVal < 1 {
 		capVal = 1
 	}
+	dp.mu.Lock()
+	rt.InFlight = len(activeRows)
 	rt.Cap = capVal
+	lastViewAt := rt.LastViewAt
+	dp.mu.Unlock()
 
 	blocked := dp.blockedReason(&acc, ts)
 	hasDue := blocked == "" && dp.hasDueForAccount(ctx, acc.id, ts)
 
-	if len(activeRows) == 0 && !hasDue && ts-rt.LastViewAt < IdleRefreshSec {
+	if len(activeRows) == 0 && !hasDue && ts-lastViewAt < IdleRefreshSec {
 		st := blocked
 		if st == "" {
 			st = "idle"
@@ -360,17 +371,20 @@ func (dp *Dispatcher) tickAccount(ctx context.Context, acc panAcc, ts int64, sta
 			oursRunning++
 		}
 	}
-	rt.Foreign = len(rt.RunningMap) - oursRunning
-	if rt.Foreign < 0 {
-		rt.Foreign = 0
+	foreign := len(rt.RunningMap) - oursRunning
+	if foreign < 0 {
+		foreign = 0
 	}
+	dp.mu.Lock()
+	rt.Foreign = foreign
+	dp.mu.Unlock()
 
 	dp.reconcileAccount(ctx, &acc, rt, activeRows, ts)
 	recoverAge := int64(SubmitRecoverAge)
 	if startup {
 		recoverAge = 0
 	}
-	dp.recoverSubmitting(ctx, &acc, rt, ts, recoverAge)
+	dp.recoverSubmitting(ctx, &acc, rt, activeRows, ts, recoverAge)
 
 	if blocked != "" {
 		_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = ?, updated_at = ? WHERE id = ?`, blocked, ts, acc.id)
@@ -397,10 +411,14 @@ func (dp *Dispatcher) tickAccount(ctx context.Context, acc panAcc, ts int64, sta
 }
 
 func (dp *Dispatcher) reloginIfPossible(ctx context.Context, acc *panAcc, rt *AccountRuntime, ts int64) bool {
-	if !acc.savePassword || acc.passport == "" || acc.password == "" || ts-rt.LastRelogin < ReloginEverySec {
+	dp.mu.Lock()
+	recent := ts-rt.LastRelogin < ReloginEverySec
+	if !acc.savePassword || acc.passport == "" || acc.password == "" || recent {
+		dp.mu.Unlock()
 		return false
 	}
 	rt.LastRelogin = ts
+	dp.mu.Unlock()
 	tok, err := dp.auth.SignInPassword(ctx, acc.passport, acc.password, true)
 	if err != nil {
 		dp.db.LogEvent(ctx, "warn", "pan123", 0, acc.id, 0, fmt.Sprintf("123 账号 %s 自动重登失败：%v", acc.nickname, err))
@@ -496,12 +514,14 @@ func (dp *Dispatcher) refreshView(ctx context.Context, acc *panAcc, rt *AccountR
 			totalDone += t.Downloaded
 		}
 	}
+	dp.mu.Lock()
 	rt.RunningMap = running
 	rt.FailedMap = failed
 	rt.Speed = resp.Speed
 	rt.RunningSize = totalSize
 	rt.RunningDone = totalDone
 	rt.LastViewAt = ts
+	dp.mu.Unlock()
 	return nil
 }
 
@@ -670,20 +690,6 @@ func (dp *Dispatcher) applyTask(ctx context.Context, acc *panAcc, m activeMagnet
 		)
 		dp.db.LogEvent(ctx, "info", "magnet", 0, acc.id, m.id, fmt.Sprintf("123 任务失败：%s，%d 分钟后重试", reason, delay/60))
 	default:
-		if dp.cfg.GetBool("fast_probe_enabled") && m.slowLane == 0 && m.submittedAt > 0 {
-			probeSec := int64(dp.cfg.GetInt("fast_probe_sec"))
-			if probeSec > 0 && ts-m.submittedAt >= probeSec && t.Progress < 80 {
-				_ = dp.pan.TaskAbort(ctx, acc.token, []int64{m.taskID}, true)
-				_ = dp.pan.TaskDelete(ctx, acc.token, []int64{m.taskID})
-				_, _ = dp.db.Exec(ctx,
-					`UPDATE magnets SET state = ?, slow_lane = 1, task_id = 0, task_status = 0, progress = 0, downloaded = 0, speed = 0, last_progress_at = 0, verify_since = 0, next_verify_page = 1, updated_at = ? WHERE id = ?`,
-					StateSlowWait, ts, m.id,
-				)
-				dp.db.LogEvent(ctx, "info", "magnet", 0, acc.id, m.id, fmt.Sprintf("[%s] 超过 %d 秒未秒存，移入低速等待区：%s", acc.nickname, probeSec, util.TruncateRunes(m.title, 50)))
-				return
-			}
-		}
-
 		lastProg := m.lastProgressAt
 		if lastProg == 0 {
 			lastProg = m.submittedAt
@@ -720,9 +726,8 @@ func (dp *Dispatcher) applyTask(ctx context.Context, acc *panAcc, m activeMagnet
 	}
 }
 
-func (dp *Dispatcher) recoverSubmitting(ctx context.Context, acc *panAcc, rt *AccountRuntime, ts, minAge int64) {
-	rows := dp.loadActiveForAccount(ctx, acc.id)
-	for _, m := range rows {
+func (dp *Dispatcher) recoverSubmitting(ctx context.Context, acc *panAcc, rt *AccountRuntime, activeRows []activeMagnet, ts, minAge int64) {
+	for _, m := range activeRows {
 		if m.state != StateSubmitting || ts-m.updatedAt < minAge {
 			continue
 		}
@@ -784,6 +789,7 @@ func (dp *Dispatcher) ResetAllBackoff() {
 
 func (dp *Dispatcher) onRateLimited(ctx context.Context, acc *panAcc, rt *AccountRuntime, ts int64) {
 	base := dp.cfg.GetFloat("submit_interval_sec")
+	dp.mu.Lock()
 	cur := rt.DynamicInterval
 	if cur < base {
 		cur = base
@@ -799,6 +805,7 @@ func (dp *Dispatcher) onRateLimited(ctx context.Context, acc *panAcc, rt *Accoun
 	rt.DynamicInterval = cur
 	rt.ConsecOK = 0
 	rt.CooldownUntil = ts + 45
+	dp.mu.Unlock()
 	_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = 'breaker', last_error = ?, updated_at = ? WHERE id = ?`,
 		fmt.Sprintf("触发 123 速率限制，冷却 45s 后自动降速至 %.1fs", cur), ts, acc.id)
 	dp.db.LogEvent(ctx, "warn", "pan123", 0, acc.id, 0,
@@ -806,6 +813,8 @@ func (dp *Dispatcher) onRateLimited(ctx context.Context, acc *panAcc, rt *Accoun
 }
 
 func (dp *Dispatcher) onBatchSuccess(rt *AccountRuntime) {
+	dp.mu.Lock()
+	defer dp.mu.Unlock()
 	rt.ConsecOK++
 	if rt.DynamicInterval > 0 && rt.ConsecOK >= 5 {
 		rt.ConsecOK = 0
@@ -827,14 +836,24 @@ type queuedCandidate struct {
 
 func (dp *Dispatcher) dispatchForAccount(ctx context.Context, acc *panAcc, rt *AccountRuntime) {
 	ts := util.Now()
-	if rt.CooldownUntil > ts {
+	dp.mu.Lock()
+	cooldownUntil := rt.CooldownUntil
+	capVal := rt.Cap
+	foreign := rt.Foreign
+	dynInterval := rt.DynamicInterval
+	lastSubmitMs := rt.LastSubmitMs
+	dp.mu.Unlock()
+
+	if cooldownUntil > ts {
 		_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET status = 'breaker', updated_at = ? WHERE id = ?`, ts, acc.id)
 		return
 	}
 	var inFlight int
 	_ = dp.db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM magnets WHERE state IN ('submitting', 'downloading') AND pan_account_id = ?`, acc.id).Scan(&inFlight)
+	dp.mu.Lock()
 	rt.InFlight = inFlight
-	freeSlots := rt.Cap - rt.Foreign - inFlight
+	dp.mu.Unlock()
+	freeSlots := capVal - foreign - inFlight
 	if freeSlots <= 0 {
 		st := "idle"
 		if inFlight > 0 {
@@ -921,11 +940,11 @@ func (dp *Dispatcher) dispatchForAccount(ctx context.Context, acc *panAcc, rt *A
 	}
 
 	effInterval := dp.cfg.GetFloat("submit_interval_sec")
-	if rt.DynamicInterval > effInterval {
-		effInterval = rt.DynamicInterval
+	if dynInterval > effInterval {
+		effInterval = dynInterval
 	}
-	if effInterval > 0 && rt.LastSubmitMs > 0 {
-		elapsedMs := time.Now().UnixMilli() - rt.LastSubmitMs
+	if effInterval > 0 && lastSubmitMs > 0 {
+		elapsedMs := time.Now().UnixMilli() - lastSubmitMs
 		needMs := int64(effInterval * 1000)
 		if waitMs := needMs - elapsedMs; waitMs > 0 {
 			select {
@@ -941,9 +960,12 @@ func (dp *Dispatcher) dispatchForAccount(ctx context.Context, acc *panAcc, rt *A
 			return
 		}
 		if idx > 0 {
+			dp.mu.Lock()
+			curDyn := rt.DynamicInterval
+			dp.mu.Unlock()
 			eff := dp.cfg.GetFloat("submit_interval_sec")
-			if rt.DynamicInterval > eff {
-				eff = rt.DynamicInterval
+			if curDyn > eff {
+				eff = curDyn
 			}
 			if eff < 0.8 {
 				eff = 0.8
@@ -958,175 +980,6 @@ func (dp *Dispatcher) dispatchForAccount(ctx context.Context, acc *panAcc, rt *A
 			return
 		}
 	}
-}
-
-func (dp *Dispatcher) submitBatch(ctx context.Context, acc *panAcc, rt *AccountRuntime, batch []queuedCandidate) bool {
-	ts := util.Now()
-	var claimed []queuedCandidate
-	for _, c := range batch {
-		res, err := dp.db.Exec(ctx,
-			`UPDATE magnets SET state = ?, slow_lane = 0, pan_account_id = ?, attempts = attempts + 1, retry_at = 0, last_error = '', updated_at = ? WHERE id = ? AND state = 'queued'`,
-			StateSubmitting, acc.id, ts, c.id,
-		)
-		if err == nil {
-			if n, _ := res.RowsAffected(); n > 0 {
-				claimed = append(claimed, c)
-			}
-		}
-	}
-	if len(claimed) == 0 {
-		return true
-	}
-
-	type resolvedItem struct {
-		cand queuedCandidate
-		res  *pan123.ResolveResource
-		fids []int64
-		err  error
-	}
-	var results []resolvedItem
-	// 123 的 resolve 接口不允许同账号同秒并发请求，串行解析并间隔 400ms 再统一 SubmitBatch
-	for idx, c := range claimed {
-		if idx > 0 {
-			select {
-			case <-ctx.Done():
-				for _, rem := range claimed[idx:] {
-					_, _ = dp.db.Exec(ctx, `UPDATE magnets SET state = 'queued', pan_account_id = 0, attempts = MAX(attempts - 1, 0), updated_at = ? WHERE id = ?`, ts, rem.id)
-				}
-				return false
-			case <-time.After(400 * time.Millisecond):
-			}
-		}
-		resources, err := dp.pan.Resolve(ctx, acc.token, c.magnet)
-		if err != nil {
-			if pan123.IsKind(err, pan123.ErrRateLimited) || pan123.IsKind(err, pan123.ErrUnauthorized) {
-				for _, rem := range claimed[idx:] {
-					_, _ = dp.db.Exec(ctx, `UPDATE magnets SET state = 'queued', pan_account_id = 0, attempts = MAX(attempts - 1, 0), updated_at = ? WHERE id = ?`, ts, rem.id)
-				}
-				results = append(results, resolvedItem{cand: c, err: err})
-				break
-			}
-			results = append(results, resolvedItem{cand: c, err: err})
-			continue
-		}
-		var chosen *pan123.ResolveResource
-		for j := range resources {
-			if resources[j].Result == 0 {
-				chosen = &resources[j]
-				break
-			}
-		}
-		if chosen == nil {
-			msg := "123 无法解析这个链接"
-			if len(resources) > 0 && resources[0].ErrMsg != "" {
-				msg = resources[0].ErrMsg
-			}
-			results = append(results, resolvedItem{cand: c, err: &pan123.PanError{Kind: pan123.ErrPermanent, Message: msg, Counts: true}})
-			continue
-		}
-		fids, err := dp.pan.SelectAllFiles(ctx, acc.token, *chosen)
-		if err != nil {
-			results = append(results, resolvedItem{cand: c, err: err})
-			continue
-		}
-		if len(fids) == 0 {
-			results = append(results, resolvedItem{cand: c, err: &pan123.PanError{Kind: pan123.ErrPermanent, Message: "种子里没有可下载的文件", Counts: true}})
-			continue
-		}
-		results = append(results, resolvedItem{cand: c, res: chosen, fids: fids})
-	}
-
-	var toSubmit []pan123.SubmitItem
-	var readyList []queuedCandidate
-	var readyRes []pan123.ResolveResource
-	rateLimited := false
-	unauthorized := false
-
-	for _, item := range results {
-		if item.err != nil {
-			if pan123.IsKind(item.err, pan123.ErrRateLimited) {
-				rateLimited = true
-				_, _ = dp.db.Exec(ctx, `UPDATE magnets SET state = 'queued', pan_account_id = 0, attempts = MAX(attempts - 1, 0), updated_at = ? WHERE id = ?`, ts, item.cand.id)
-				continue
-			}
-			if pan123.IsKind(item.err, pan123.ErrUnauthorized) {
-				unauthorized = true
-				_, _ = dp.db.Exec(ctx, `UPDATE magnets SET state = 'queued', pan_account_id = 0, attempts = MAX(attempts - 1, 0), retry_at = ?, updated_at = ? WHERE id = ?`, ts+60, ts, item.cand.id)
-				continue
-			}
-			dp.submitFailed(ctx, acc, item.cand.id, item.cand.attempts+1, item.err, ts, pan123.IsKind(item.err, pan123.ErrPermanent), StateQueued)
-			continue
-		}
-		toSubmit = append(toSubmit, pan123.SubmitItem{ResourceID: item.res.ID, FileIDs: item.fids})
-		readyList = append(readyList, item.cand)
-		readyRes = append(readyRes, *item.res)
-	}
-
-	if len(toSubmit) == 0 {
-		if rateLimited {
-			dp.onRateLimited(ctx, acc, rt, ts)
-			return false
-		}
-		return !unauthorized
-	}
-
-	tasks, err := dp.pan.SubmitBatch(ctx, acc.token, toSubmit, 0)
-	if err != nil {
-		if pan123.IsKind(err, pan123.ErrRateLimited) {
-			for _, c := range readyList {
-				_, _ = dp.db.Exec(ctx, `UPDATE magnets SET state = 'queued', pan_account_id = 0, attempts = MAX(attempts - 1, 0), updated_at = ? WHERE id = ?`, ts, c.id)
-			}
-			dp.onRateLimited(ctx, acc, rt, ts)
-			return false
-		}
-		// 整批提交失败只算 1 次连续失败，避免瞬间把 10 次熔断打满
-		dp.submitFailed(ctx, acc, readyList[0].id, readyList[0].attempts+1, err, ts, false, StateQueued)
-		for _, c := range readyList[1:] {
-			_, _ = dp.db.Exec(ctx, `UPDATE magnets SET state = 'queued', pan_account_id = 0, attempts = MAX(attempts - 1, 0), retry_at = ?, updated_at = ? WHERE id = ?`, ts+30, ts, c.id)
-		}
-		return false
-	}
-
-	doneTS := util.Now()
-	submittedCount := 0
-	for i, c := range readyList {
-		if i >= len(tasks) || tasks[i].TaskID == 0 || (tasks[i].Result != nil && *tasks[i].Result != 0) {
-			msg := "123 没有返回任务"
-			if i < len(tasks) && tasks[i].Message != "" {
-				msg = tasks[i].Message
-			}
-			dp.submitFailed(ctx, acc, c.id, c.attempts+1, &pan123.PanError{Kind: pan123.ErrTransient, Message: msg, Counts: true}, doneTS, false, StateQueued)
-			continue
-		}
-		landed, _ := dp.db.Exec(ctx,
-			`UPDATE magnets SET state = ?, task_id = ?, task_name = ?, task_size = ?, progress = 0, downloaded = 0, speed = 0, task_status = 0,
-			 fail_reason = '', last_error = '', submitted_at = ?, last_progress_at = ?, verify_since = 0, next_verify_page = 1, updated_at = ?
-			 WHERE id = ? AND state = 'submitting'`,
-			StateDownloading, tasks[i].TaskID, readyRes[i].Name, readyRes[i].Size, doneTS, doneTS, doneTS, c.id,
-		)
-		if n, _ := landed.RowsAffected(); n == 0 {
-			_ = dp.pan.TaskAbort(ctx, acc.token, []int64{tasks[i].TaskID}, true)
-			continue
-		}
-		submittedCount++
-	}
-
-	rt.LastSubmitAt = doneTS
-	rt.LastSubmitMs = time.Now().UnixMilli()
-	if submittedCount > 0 {
-		acc.consecFail = 0
-		dp.onBatchSuccess(rt)
-		_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET consecutive_failures = 0, status = 'running', last_error = '', updated_at = ? WHERE id = ?`, doneTS, acc.id)
-		dp.mu.Lock()
-		dp.submitted += int64(submittedCount)
-		dp.mu.Unlock()
-		dp.db.LogEvent(ctx, "info", "magnet", 0, acc.id, 0, fmt.Sprintf("[%s] 批量提交 %d 条到 123（探测秒存）", acc.nickname, submittedCount))
-	}
-	if rateLimited {
-		dp.onRateLimited(ctx, acc, rt, ts)
-		return false
-	}
-	return !unauthorized
 }
 
 func (dp *Dispatcher) submitOne(ctx context.Context, acc *panAcc, rt *AccountRuntime, id int64, title, magnet string, prevAttempts int, fromState string, slowLane int) bool {
@@ -1215,12 +1068,12 @@ func (dp *Dispatcher) submitOne(ctx context.Context, acc *panAcc, rt *AccountRun
 		return true
 	}
 
-	rt.LastSubmitAt = doneTS
-	rt.LastSubmitMs = time.Now().UnixMilli()
 	acc.consecFail = 0
 	dp.onBatchSuccess(rt)
 	_, _ = dp.db.Exec(ctx, `UPDATE pan_accounts SET consecutive_failures = 0, status = 'running', last_error = '', updated_at = ? WHERE id = ?`, doneTS, acc.id)
 	dp.mu.Lock()
+	rt.LastSubmitAt = doneTS
+	rt.LastSubmitMs = time.Now().UnixMilli()
 	dp.submitted++
 	dp.mu.Unlock()
 	dp.db.LogEvent(ctx, "info", "magnet", 0, acc.id, id, fmt.Sprintf("[%s] 已提交到 123（task_id=%d）：%s", acc.nickname, tasks[0].TaskID, util.TruncateRunes(title, 60)))
