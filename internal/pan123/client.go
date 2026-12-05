@@ -154,7 +154,7 @@ type ResolveResource struct {
 }
 
 func (c *Client) Resolve(ctx context.Context, token, rawURL string) ([]ResolveResource, error) {
-	rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	rCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	data, err := c.request(rCtx, token, http.MethodPost, "v2/offline_download/task/resolve", map[string]any{"urls": rawURL}, nil)
 	if err != nil {

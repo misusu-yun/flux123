@@ -60,6 +60,7 @@ type AccountRuntime struct {
 	LastConfigAt    int64                     `json:"-"`
 	LastRelogin     int64                     `json:"-"`
 	LastErrEvent    string                    `json:"-"`
+	Submitting      bool                      `json:"-"`
 	RunningMap      map[int64]pan123.TaskItem `json:"-"`
 	FailedMap       map[int64]pan123.TaskItem `json:"-"`
 }
@@ -376,7 +377,23 @@ func (dp *Dispatcher) tickAccount(ctx context.Context, acc panAcc, ts int64, sta
 		return
 	}
 
-	dp.dispatchForAccount(ctx, &acc, rt)
+	// 异步启动独立的「提交补位」协程，不阻塞下一轮 refreshView + reconcileAccount 对账！
+	dp.mu.Lock()
+	alreadySubmitting := rt.Submitting
+	if !alreadySubmitting {
+		rt.Submitting = true
+	}
+	dp.mu.Unlock()
+	if !alreadySubmitting {
+		go func(a panAcc, r *AccountRuntime) {
+			defer func() {
+				dp.mu.Lock()
+				r.Submitting = false
+				dp.mu.Unlock()
+			}()
+			dp.dispatchForAccount(ctx, &a, r)
+		}(acc, rt)
+	}
 }
 
 func (dp *Dispatcher) reloginIfPossible(ctx context.Context, acc *panAcc, rt *AccountRuntime, ts int64) bool {
@@ -920,6 +937,9 @@ func (dp *Dispatcher) dispatchForAccount(ctx context.Context, acc *panAcc, rt *A
 	}
 
 	for idx, item := range batch {
+		if dp.blockedReason(acc, util.Now()) != "" {
+			return
+		}
 		if idx > 0 {
 			eff := dp.cfg.GetFloat("submit_interval_sec")
 			if rt.DynamicInterval > eff {
