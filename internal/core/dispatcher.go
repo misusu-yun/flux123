@@ -1143,8 +1143,15 @@ func (dp *Dispatcher) submitOne(ctx context.Context, acc *panAcc, rt *AccountRun
 			_, _ = dp.db.Exec(ctx, `UPDATE magnets SET state = ?, pan_account_id = 0, attempts = MAX(attempts - 1, 0), retry_at = ?, updated_at = ? WHERE id = ?`, fromState, ts+60, ts, id)
 			return false
 		}
+		if dp.cfg.GetBool("fast_probe_enabled") && slowLane == 0 && pan123.IsKind(err, pan123.ErrTransient) {
+			_, _ = dp.db.Exec(ctx,
+				`UPDATE magnets SET state = ?, slow_lane = 1, pan_account_id = 0, attempts = MAX(attempts - 1, 0), retry_at = 0, last_error = '快车道解析超时', updated_at = ? WHERE id = ?`,
+				StateSlowWait, ts, id,
+			)
+			dp.db.LogEvent(ctx, "info", "magnet", 0, acc.id, id, fmt.Sprintf("[%s] 解析超时非秒存，移入低速等待区：%s", acc.nickname, util.TruncateRunes(title, 50)))
+			return true
+		}
 		dp.submitFailed(ctx, acc, id, attempts, err, ts, false, fromState)
-		// 单条 Resolve 超时或失败不阻断本轮后续磁力提交
 		return true
 	}
 	var chosen *pan123.ResolveResource
