@@ -68,6 +68,7 @@
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
     if (tab === "library") loadLibrary();
     if (tab === "failures") loadFailures();
+    if (tab === "logs") loadLogs();
     if (tab === "settings") loadSettings();
   }
   $$(".seg-nav button, .brand").forEach((el) => {
@@ -143,16 +144,29 @@
     btn.textContent = s.queue_paused ? "恢复队列" : "暂停队列";
     btn.className = s.queue_paused ? "btn" : "btn primary";
 
+    const overall = disp.overall || {};
+    const totalMag = Object.values(c).reduce((a, n) => a + n, 0);
+    const activeCnt = (c.downloading || 0) + (c.submitting || 0);
+    const accRT = disp.accounts_runtime || {};
+    const throttled = Object.values(accRT).some((r) => r.dynamic_interval > 0 || (r.cooldown_until && r.cooldown_until * 1000 > Date.now()));
+
+    $("#dash-telemetry").innerHTML = `
+      <span>单批合并 <b>${disp.batch_size || 1}</b> 条</span>
+      <span>提交间隔 <b>${Number(disp.submit_interval ?? 0.5).toFixed(1)}s</b>${throttled ? ' <span class="badge warn">限流自适应降速中</span>' : ""}</span>
+      <span>轮询 <b>${disp.active_poll_sec || 2}s</b></span>
+      <span>秒存探测 <b>${disp.fast_probe_sec || 12}s</b></span>
+      <span>实时总速 <b>${fmtSpeed(overall.speed)}</b></span>
+      <span>本次已提交 <b>${disp.submitted_total || 0}</b> 条</span>`;
+
     const cards = [
-      ["监听频道", sources.length, `${sources.filter((x) => x.enabled).length} 个启用中`],
-      ["已入库磁力", Object.values(c).reduce((a, n) => a + n, 0), s.queue_paused ? "队列已暂停" : "调度运行中"],
-      ["排队 / 低速 / 下载中", `${c.queued || 0} / ${c.slow_wait || 0} / ${(c.downloading || 0) + (c.submitting || 0)}`, `123 占用 ${disp.in_flight || 0}/${disp.cap || 0} 名额`],
-      ["已完成 / 失败", `${c.done || 0} / ${c.failed || 0}`, `${pans.length} 个 123 账号在线`],
+      ["快车道 / 低速区", `${c.queued || 0} / ${c.slow_wait || 0}`, `123 占用 ${disp.in_flight || 0}/${disp.cap || 0} 名额 · ${pans.length} 个账号`],
+      ["正在下载", activeCnt, overall.speed > 0 ? `实时总速度 ${fmtSpeed(overall.speed)}` : (s.queue_paused ? "队列已暂停" : "等待/探测中")],
+      ["已完成 / 失败", `${c.done || 0} / ${c.failed || 0}`, `总入库 ${totalMag} 条磁力`],
+      ["监听频道", sources.length, `${sources.filter((x) => x.enabled).length} 个启用中 · ${sources.filter((x) => x.scan_status === "running").length} 个扫描中`],
     ];
     $("#stat-cards").innerHTML = cards.map(([k, v, sub]) => `
       <div class="stat-card"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(sub)}</div></div>`).join("");
 
-    const overall = disp.overall || {};
     $("#overall").textContent = overall.speed > 0 ? `· ${fmtSpeed(overall.speed)}` : "";
     $("#active-list").innerHTML = (s.active || []).length ? s.active.map((m) => `
       <div class="row">
@@ -160,7 +174,7 @@
         ${m.slow_lane ? '<span class="badge warn">低速攻坚</span>' : '<span class="badge info">秒存探测</span>'}
         ${m.pan_nickname ? `<span class="badge">${esc(m.pan_nickname)}</span>` : ""}
         <span class="progress"><i style="width:${Math.min(100, Number(m.progress) || 0)}%"></i></span>
-        <span class="muted">${fmtSpeed(m.speed)}</span>
+        <span class="muted">${Number(m.progress || 0).toFixed(0)}% · ${fmtSpeed(m.speed)}</span>
       </div>`).join("") : `<div class="empty-box">当前没有下载中的任务</div>`;
 
     $("#upcoming-list").innerHTML = (s.upcoming || []).length ? s.upcoming.map((m) => `
@@ -293,6 +307,7 @@
           </div>
           <div class="acc-actions">
             <button type="button" class="btn small" data-act="test-pan">刷新容量</button>
+            ${p.status === "breaker" ? '<button type="button" class="btn small primary" data-act="reset-breaker">解除熔断</button>' : ""}
             <button type="button" class="btn small" data-act="toggle-pan">${p.enabled ? "停用" : "启用"}</button>
             <button type="button" class="btn small danger" data-act="del-pan">移除</button>
           </div>
@@ -315,6 +330,7 @@
         if (!btn) return;
         const act = btn.dataset.act;
         if (act === "test-pan") run(async () => { await api(`/api/pan/${id}/test`, "POST", {}); await refreshState(); }, "已刷新账号信息与容量");
+        else if (act === "reset-breaker") run(async () => { await api(`/api/pan/${id}/reset-breaker`, "POST", {}); await refreshState(); }, "已解除熔断，恢复调度");
         else if (act === "toggle-pan") run(async () => { await api(`/api/pan/${id}`, "PATCH", { enabled: !p.enabled }); await refreshState(); });
         else if (act === "del-pan") {
           if (!confirm(`确定移除 123 账号「${p.nickname || p.uid}」？`)) return;
@@ -656,8 +672,20 @@
   $("#fail-retry-all").onclick = () => run(async () => { await api("/api/magnets/enqueue", "POST", { all: true, filter: { state: "failed" } }); await loadFailures(); }, "已全部重试");
   $("#fail-ignore-all").onclick = () => run(async () => { await api("/api/magnets/ignore", "POST", { all: true, filter: { state: "failed" } }); await loadFailures(); }, "已全部忽略");
 
+  // ---------- 日志窗口 ----------
+  async function loadLogs() {
+    const level = $("#log-level").value;
+    const data = await api(`/api/logs?limit=250${level ? "&level=" + encodeURIComponent(level) : ""}`);
+    const evs = data.events || [];
+    $("#log-events").innerHTML = evs.length ? evs.map((e) => `
+      <div class="log-line ${esc(e.level)}"><span class="log-ts">${fmtTime(e.ts)}</span>[${esc(e.level)}/${esc(e.kind)}] ${esc(e.message)}</div>`).join("") : `<div class="muted">暂无日志</div>`;
+    $("#log-runtime").textContent = (data.runtime || []).slice().reverse().join("\n") || "暂无输出";
+  }
+  $("#log-refresh").onclick = loadLogs;
+  $("#log-level").onchange = loadLogs;
+
   // ---------- 策略设置 ----------
-  const POLICY_NUMS = ["fast_probe_sec", "slow_concurrency", "slow_stall_min", "max_in_flight", "submit_interval_sec", "max_retries", "stall_hours", "min_free_gb", "breaker_failures", "breaker_cooldown_min", "scan_batch_interval_sec", "reconcile_interval_sec"];
+  const POLICY_NUMS = ["submit_batch_size", "submit_interval_sec", "active_poll_sec", "fast_probe_sec", "slow_concurrency", "slow_stall_min", "max_in_flight", "max_retries", "stall_hours", "min_free_gb", "breaker_failures", "breaker_cooldown_min", "scan_batch_interval_sec", "reconcile_interval_sec"];
   async function loadSettings() {
     const cfg = await api("/api/settings");
     const f = $("#policy-form");
@@ -687,7 +715,10 @@
   $("#dash-tick").onclick = () => run(async () => { await api("/api/dispatcher/tick", "POST", {}); await refreshState(); }, "调度完成");
 
   async function refreshState() {
-    try { renderState(await api("/api/state")); } catch (e) {}
+    try {
+      renderState(await api("/api/state"));
+      if (activeTab === "logs") await loadLogs();
+    } catch (e) {}
   }
 
   switchTab(activeTab);

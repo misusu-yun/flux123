@@ -25,7 +25,9 @@ var Defaults = map[string]any{
 	"realtime_auto_download":  true,
 	"queue_paused":            false,
 	"max_in_flight":           10,
-	"submit_interval_sec":     5,
+	"submit_batch_size":       5,
+	"submit_interval_sec":     0.5,
+	"active_poll_sec":         2,
 	"max_retries":             3,
 	"stall_hours":             72,
 	"min_free_gb":             20,
@@ -34,7 +36,7 @@ var Defaults = map[string]any{
 	"scan_batch_interval_sec": 1.5,
 	"reconcile_interval_sec":  600,
 	"fast_probe_enabled":      true,
-	"fast_probe_sec":          30,
+	"fast_probe_sec":          12,
 	"slow_concurrency":        1,
 	"slow_stall_min":          60,
 }
@@ -44,14 +46,14 @@ var SecretKeys = map[string]bool{
 }
 
 var intKeys = map[string]bool{
-	"tg_api_id": true, "max_in_flight": true, "submit_interval_sec": true,
+	"tg_api_id": true, "max_in_flight": true, "submit_batch_size": true, "active_poll_sec": true,
 	"max_retries": true, "stall_hours": true, "min_free_gb": true,
 	"breaker_failures": true, "breaker_cooldown_min": true, "reconcile_interval_sec": true,
 	"fast_probe_sec": true, "slow_concurrency": true, "slow_stall_min": true,
 }
 
 var floatKeys = map[string]bool{
-	"scan_batch_interval_sec": true,
+	"scan_batch_interval_sec": true, "submit_interval_sec": true,
 }
 
 var boolKeys = map[string]bool{

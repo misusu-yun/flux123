@@ -17,6 +17,7 @@ import (
 	"flux123/internal/config"
 	"flux123/internal/core"
 	"flux123/internal/db"
+	"flux123/internal/logs"
 	"flux123/internal/pan123"
 	"flux123/internal/tg"
 	"flux123/internal/util"
@@ -33,6 +34,7 @@ type Server struct {
 	auth       *pan123.AuthClient
 	dispatcher *core.Dispatcher
 	dataDir    string
+	ring       *logs.RingBuffer
 	startedAt  int64
 
 	qrMu     sync.Mutex
@@ -40,7 +42,7 @@ type Server struct {
 	qrBornAt int64
 }
 
-func NewServer(d *db.Database, cfg *config.Settings, tgSvc *tg.Service, pan *pan123.Client, auth *pan123.AuthClient, dp *core.Dispatcher, dataDir string) *Server {
+func NewServer(d *db.Database, cfg *config.Settings, tgSvc *tg.Service, pan *pan123.Client, auth *pan123.AuthClient, dp *core.Dispatcher, dataDir string, ring *logs.RingBuffer) *Server {
 	return &Server{
 		db:         d,
 		cfg:        cfg,
@@ -49,6 +51,7 @@ func NewServer(d *db.Database, cfg *config.Settings, tgSvc *tg.Service, pan *pan
 		auth:       auth,
 		dispatcher: dp,
 		dataDir:    dataDir,
+		ring:       ring,
 		startedAt:  util.Now(),
 	}
 }
@@ -76,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	// 总览与动态
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("GET /api/logs", s.handleLogs)
 
 	// Telegram 账号与群组/频道
 	mux.HandleFunc("POST /api/tg/config", s.handleTGConfig)
@@ -99,6 +103,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/pan/password", s.handlePanPassword)
 	mux.HandleFunc("POST /api/pan/token", s.handlePanToken)
 	mux.HandleFunc("POST /api/pan/{id}/test", s.handlePanTest)
+	mux.HandleFunc("POST /api/pan/{id}/reset-breaker", s.handlePanResetBreaker)
 	mux.HandleFunc("PATCH /api/pan/{id}", s.handlePanPatch)
 	mux.HandleFunc("DELETE /api/pan/{id}", s.handlePanDelete)
 
@@ -413,6 +418,38 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		limit = v
 	}
 	writeJSON(w, 200, s.queryEvents(r.Context(), limit))
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	level := strings.TrimSpace(r.URL.Query().Get("level"))
+	limit := 200
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 500 {
+		limit = v
+	}
+	var events []map[string]any
+	if level == "warn" || level == "error" || level == "info" {
+		rows, err := s.db.SQL.QueryContext(r.Context(), `SELECT id, ts, level, kind, message FROM events WHERE level = ? ORDER BY id DESC LIMIT ?`, level, limit)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, ts int64
+				var lv, kind, msg string
+				if rows.Scan(&id, &ts, &lv, &kind, &msg) == nil {
+					events = append(events, map[string]any{"id": id, "ts": ts, "level": lv, "kind": kind, "message": msg})
+				}
+			}
+		}
+	} else {
+		events = s.queryEvents(r.Context(), limit)
+	}
+	var runtimeLines []string
+	if s.ring != nil {
+		runtimeLines = s.ring.Lines()
+	}
+	writeJSON(w, 200, map[string]any{
+		"events":  events,
+		"runtime": runtimeLines,
+	})
 }
 
 // ---------- Telegram ----------
@@ -797,6 +834,18 @@ func (s *Server) handlePanTest(w http.ResponseWriter, r *http.Request) {
 		info.Nickname, info.Avatar, vipInt, info.SpacePermanent, info.SpaceUsed, free, util.Now(), util.Now(), id,
 	)
 	writeJSON(w, 200, info)
+}
+
+func (s *Server) handlePanResetBreaker(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, 400, "无效 ID")
+		return
+	}
+	_, _ = s.db.Exec(r.Context(), `UPDATE pan_accounts SET breaker_until = 0, consecutive_failures = 0, status = 'idle', last_error = '', updated_at = ? WHERE id = ?`, util.Now(), id)
+	s.dispatcher.ResetAccountBackoff(id)
+	s.db.LogEvent(r.Context(), "info", "pan123", 0, id, 0, "已手动解除熔断")
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (s *Server) handlePanPatch(w http.ResponseWriter, r *http.Request) {
@@ -1193,6 +1242,7 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.cfg.Set(r.Context(), k, v)
 	}
+	s.dispatcher.ResetAllBackoff()
 	writeJSON(w, 200, s.cfg.Public())
 }
 

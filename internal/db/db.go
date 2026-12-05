@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -80,6 +81,7 @@ func (d *Database) Exec(ctx context.Context, query string, args ...any) (sql.Res
 }
 
 func (d *Database) LogEvent(ctx context.Context, level, kind string, sourceID, panID, magnetID int64, msg string) {
+	log.Printf("[%s/%s] %s", level, kind, msg)
 	_, _ = d.Exec(ctx,
 		`INSERT INTO events (ts, level, kind, source_id, pan_account_id, magnet_id, message) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		util.Now(), level, kind, sourceID, panID, magnetID, msg,

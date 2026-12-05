@@ -125,9 +125,12 @@ func (c *Client) request(ctx context.Context, token, method, path string, body a
 		switch parsed.Code {
 		case 401:
 			return nil, &PanError{Kind: ErrUnauthorized, Code: 401, Message: "登录已失效，请重新登录", Counts: false}
-		case 429:
-			return nil, &PanError{Kind: ErrRateLimited, Code: 429, Message: "操作频繁，请稍后重试", Counts: false}
+		case 429, -5:
+			return nil, &PanError{Kind: ErrRateLimited, Code: parsed.Code, Message: msg, Counts: false}
 		default:
+			if strings.Contains(msg, "频繁") {
+				return nil, &PanError{Kind: ErrRateLimited, Code: parsed.Code, Message: msg, Counts: false}
+			}
 			return nil, &PanError{Kind: ErrUnknown, Code: parsed.Code, Message: msg, Counts: true}
 		}
 	}
@@ -151,7 +154,9 @@ type ResolveResource struct {
 }
 
 func (c *Client) Resolve(ctx context.Context, token, rawURL string) ([]ResolveResource, error) {
-	data, err := c.request(ctx, token, http.MethodPost, "v2/offline_download/task/resolve", map[string]any{"urls": rawURL}, nil)
+	rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	data, err := c.request(rCtx, token, http.MethodPost, "v2/offline_download/task/resolve", map[string]any{"urls": rawURL}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -215,11 +220,14 @@ type SubmitTask struct {
 	Message string `json:"message"`
 }
 
-func (c *Client) Submit(ctx context.Context, token string, resourceID int64, fileIDs []int64, uploadDir int64) ([]SubmitTask, error) {
+type SubmitItem struct {
+	ResourceID int64   `json:"resource_id"`
+	FileIDs    []int64 `json:"select_file_id"`
+}
+
+func (c *Client) SubmitBatch(ctx context.Context, token string, items []SubmitItem, uploadDir int64) ([]SubmitTask, error) {
 	body := map[string]any{
-		"resource_list": []map[string]any{
-			{"resource_id": resourceID, "select_file_id": fileIDs},
-		},
+		"resource_list": items,
 	}
 	if uploadDir > 0 {
 		body["upload_dir"] = uploadDir
@@ -233,6 +241,10 @@ func (c *Client) Submit(ctx context.Context, token string, resourceID int64, fil
 	var out []SubmitTask
 	_ = json.Unmarshal(rawList, &out)
 	return out, nil
+}
+
+func (c *Client) Submit(ctx context.Context, token string, resourceID int64, fileIDs []int64, uploadDir int64) ([]SubmitTask, error) {
+	return c.SubmitBatch(ctx, token, []SubmitItem{{ResourceID: resourceID, FileIDs: fileIDs}}, uploadDir)
 }
 
 type TaskItem struct {

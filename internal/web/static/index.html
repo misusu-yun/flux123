@@ -29,6 +29,7 @@
       <button type="button" data-tab="library">磁力库</button>
       <button type="button" data-tab="queue">队列</button>
       <button type="button" data-tab="failures">失败 <span id="nav-failed" class="pill-count" hidden></span></button>
+      <button type="button" data-tab="logs">日志</button>
       <button type="button" data-tab="settings">策略</button>
     </nav>
     <div class="topbar-right">
@@ -54,6 +55,7 @@
         <button type="button" id="dash-queue-toggle" class="btn primary">暂停队列</button>
       </div>
     </div>
+    <div id="dash-telemetry" class="telemetry-bar"></div>
     <div id="stat-cards" class="stats-grid"></div>
     <div class="grid2">
       <div class="card">
@@ -231,6 +233,31 @@
     </div>
   </section>
 
+  <!-- 日志窗口 -->
+  <section id="view-logs" class="view">
+    <div class="section-head centered-head">
+      <h1>运行日志</h1>
+      <p class="sub">实时查看调度流水、123 限流探测与后端运行日志</p>
+      <div class="head-actions">
+        <select id="log-level" class="btn" style="padding:6px 12px">
+          <option value="">全部级别</option>
+          <option value="info">Info</option>
+          <option value="warn">Warn</option>
+          <option value="error">Error</option>
+        </select>
+        <button type="button" id="log-refresh" class="btn primary">刷新</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>调度流水</h2></div>
+      <div id="log-events" class="log-terminal"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>进程标准输出（最近 400 行）</h2></div>
+      <pre id="log-runtime" class="log-terminal"></pre>
+    </div>
+  </section>
+
   <!-- 策略设置 -->
   <section id="view-settings" class="view">
     <div class="section-head centered-head">
@@ -239,20 +266,64 @@
     </div>
     <div class="card narrow-card">
       <form id="policy-form" class="policy-grid">
-        <label class="inline-check"><input name="realtime_auto_download" type="checkbox"> 实时新消息自动入队下载（关闭后仅入库）</label>
-        <label class="inline-check"><input name="fast_probe_enabled" type="checkbox"> 开启秒存优先探测（非秒存任务自动移入低速等待区）</label>
-        <label>秒存探测等待（秒） <input name="fast_probe_sec" type="number" min="10" max="300"></label>
-        <label>低速区并发数（默认 1） <input name="slow_concurrency" type="number" min="1" max="10"></label>
-        <label>低速区无进度超时（分钟） <input name="slow_stall_min" type="number" min="0"></label>
-        <label>单账号最大并发数 <input name="max_in_flight" type="number" min="1" max="50"></label>
-        <label>两次提交间隔（秒） <input name="submit_interval_sec" type="number" min="1"></label>
-        <label>最大重试次数 <input name="max_retries" type="number" min="0" max="20"></label>
-        <label>无进度超时取消（小时） <input name="stall_hours" type="number" min="0"></label>
-        <label>最低剩余空间（GB） <input name="min_free_gb" type="number" min="0"></label>
-        <label>连续失败熔断次数 <input name="breaker_failures" type="number" min="1"></label>
-        <label>熔断冷却时间（分钟） <input name="breaker_cooldown_min" type="number" min="1"></label>
-        <label>历史扫描每批间隔（秒） <input name="scan_batch_interval_sec" type="number" min="0.2" step="0.1"></label>
-        <label>实时对账间隔（秒） <input name="reconcile_interval_sec" type="number" min="60"></label>
+        <label class="inline-check"><input name="realtime_auto_download" type="checkbox"> 实时新消息自动入队下载（关闭后仅入库，不自动下载）</label>
+        <label class="inline-check"><input name="fast_probe_enabled" type="checkbox"> 开启秒存优先探测（超过探测时间未完成则自动取消并移入低速等待区，释放名额继续筛秒存）</label>
+        <label>单批合并提交数（1–10）
+          <input name="submit_batch_size" type="number" min="1" max="10">
+          <span class="field-hint">把 N 条磁力合并为 1 次解析 + 1 次提交（推荐 5）。调大可成倍提速并减少请求次数</span>
+        </label>
+        <label>两批提交间隔（秒，支持小数）
+          <input name="submit_interval_sec" type="number" min="0" max="60" step="0.1">
+          <span class="field-hint">每次提交的最小间隔（推荐 0.5，可试 0.2 或 0）。若触发 123 限流会自动临时翻倍降速</span>
+        </label>
+        <label>有任务轮询间隔（秒）
+          <input name="active_poll_sec" type="number" min="1" max="30">
+          <span class="field-hint">下载中多久向 123 刷新一次进度并补位新任务（推荐 2 秒，越小补位越快）</span>
+        </label>
+        <label>秒存探测等待（秒）
+          <input name="fast_probe_sec" type="number" min="5" max="300">
+          <span class="field-hint">提交后超过此秒数仍未完成（且进度 &lt; 80%）则移入低速区（推荐 10–15 秒）</span>
+        </label>
+        <label>单账号最大并发名额
+          <input name="max_in_flight" type="number" min="1" max="50">
+          <span class="field-hint">同时挂在单个 123 账号上的任务上限（受 123 服务端上限 10 约束）</span>
+        </label>
+        <label>低速等待区并发数
+          <input name="slow_concurrency" type="number" min="1" max="10">
+          <span class="field-hint">快车道全筛完后，低速区同时下载条数（推荐 1，集中全部带宽下一条）</span>
+        </label>
+        <label>低速区无进度超时（分钟）
+          <input name="slow_stall_min" type="number" min="0">
+          <span class="field-hint">低速区单条连续无字节增长超时后跳过（推荐 60 分钟，0 为不超时）</span>
+        </label>
+        <label>最大失败重试次数
+          <input name="max_retries" type="number" min="0" max="20">
+          <span class="field-hint">单条任务在 123 失败后的自动重试次数（不含限流/网络波动）</span>
+        </label>
+        <label>常规无进度取消（小时）
+          <input name="stall_hours" type="number" min="0">
+          <span class="field-hint">未开秒存探测时，下载中任务长期无进度的超时取消时间（0 为不取消）</span>
+        </label>
+        <label>最低剩余空间保护（GB）
+          <input name="min_free_gb" type="number" min="0">
+          <span class="field-hint">123 账号剩余空间低于此值时自动暂停提交</span>
+        </label>
+        <label>连续失败熔断次数
+          <input name="breaker_failures" type="number" min="1">
+          <span class="field-hint">同一账号连续提交失败达到此次数后暂停提交（默认 10 次）</span>
+        </label>
+        <label>熔断冷却时间（分钟）
+          <input name="breaker_cooldown_min" type="number" min="1">
+          <span class="field-hint">触发连续失败熔断后的暂停时长（默认 30 分钟）</span>
+        </label>
+        <label>历史扫描每批间隔（秒）
+          <input name="scan_batch_interval_sec" type="number" min="0.2" step="0.1">
+          <span class="field-hint">扫描 Telegram 历史消息每 100 条的停顿间隔，过快易触发 TG FloodWait</span>
+        </label>
+        <label>实时对账间隔（秒）
+          <input name="reconcile_interval_sec" type="number" min="60">
+          <span class="field-hint">定期向 Telegram 补拉水位线之后遗漏消息的周期（默认 600 秒）</span>
+        </label>
         <div class="policy-actions"><button type="submit" class="btn primary">保存策略</button></div>
       </form>
     </div>

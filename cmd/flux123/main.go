@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"flux123/internal/config"
 	"flux123/internal/core"
 	"flux123/internal/db"
+	"flux123/internal/logs"
 	"flux123/internal/pan123"
 	"flux123/internal/tg"
 	"flux123/internal/web"
@@ -26,6 +28,9 @@ func envOr(k, fallback string) string {
 }
 
 func main() {
+	ring := logs.NewRingBuffer(400)
+	log.SetOutput(io.MultiWriter(os.Stderr, ring))
+
 	dataDir := envOr("DATA_DIR", "/data")
 	host := envOr("HOST", "0.0.0.0")
 	port := envOr("PORT", "8080")
@@ -67,7 +72,7 @@ func main() {
 	dispatcher.Start(ctx)
 	defer dispatcher.Stop()
 
-	srv := web.NewServer(database, cfg, tgSvc, pan, auth, dispatcher, dataDir)
+	srv := web.NewServer(database, cfg, tgSvc, pan, auth, dispatcher, dataDir, ring)
 	httpSrv := &http.Server{
 		Addr:    host + ":" + port,
 		Handler: srv.Handler(),
