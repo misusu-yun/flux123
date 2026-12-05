@@ -1,0 +1,15 @@
+services:
+  flux123:
+    build: .
+    image: flux123:latest
+    container_name: flux123
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - flux-data:/data
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+
+volumes:
+  flux-data:

@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flux123</title>
+<link rel="icon" type="image/png" href="/static/logo.png">
+<script>
+(() => {
+  try {
+    const t = localStorage.getItem("flux123_theme");
+    const dark = t ? t === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+    if (dark) document.documentElement.dataset.theme = "dark";
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#dashboard" data-tab="dashboard">
+      <img class="brand-logo" src="/static/logo.png" alt="Flux123">
+      <span>Flux123</span>
+    </a>
+    <nav class="seg-nav" aria-label="主导航">
+      <button type="button" data-tab="dashboard" class="active">总览</button>
+      <button type="button" data-tab="accounts">账号与频道</button>
+      <button type="button" data-tab="library">磁力库</button>
+      <button type="button" data-tab="queue">队列</button>
+      <button type="button" data-tab="failures">失败 <span id="nav-failed" class="pill-count" hidden></span></button>
+      <button type="button" data-tab="settings">策略</button>
+    </nav>
+    <div class="topbar-right">
+      <div id="nav-pills" class="nav-pills"></div>
+      <button type="button" id="theme-toggle" class="icon-btn" title="切换深浅色" aria-label="切换主题">
+        <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <div id="alerts" hidden></div>
+
+  <!-- 总览 -->
+  <section id="view-dashboard" class="view active">
+    <div class="section-head centered-head">
+      <h1>运行总览</h1>
+      <p class="sub" id="dash-subtitle">多频道实时监听与 123 云盘离线调度</p>
+      <div class="head-actions">
+        <button type="button" id="dash-tick" class="btn">立即调度</button>
+        <button type="button" id="dash-queue-toggle" class="btn primary">暂停队列</button>
+      </div>
+    </div>
+    <div id="stat-cards" class="stats-grid"></div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>下载中 <span id="overall" class="muted"></span></h2></div>
+        <div id="active-list" class="list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>即将提交</h2></div>
+        <div id="upcoming-list" class="list"></div>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>最近完成</h2></div>
+        <div id="recent-list" class="list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>系统动态</h2></div>
+        <div id="events-list" class="events"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 账号与频道（Apple 分组卡片） -->
+  <section id="view-accounts" class="view">
+    <div class="section-head centered-head">
+      <div class="title-with-eye">
+        <h1>账号与频道</h1>
+        <button type="button" id="privacy-toggle" class="icon-btn eye-btn" title="隐藏/显示账号名称与 ID" aria-label="切换隐私模糊">
+          <svg class="icon-eye" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="icon-eye-off" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+        </button>
+      </div>
+      <p class="sub">连接 Telegram 账号、添加群组/频道，并管理多个 123 云盘调度池</p>
+    </div>
+
+    <div class="lanes-grid">
+      <div class="lane">
+        <div class="group-title">Telegram 账号</div>
+        <div id="tg-account-grid" class="account-grid"></div>
+      </div>
+
+      <div class="lane">
+        <div class="group-title">监听频道与群组</div>
+        <div id="sources-grid" class="account-grid"></div>
+      </div>
+
+      <div class="lane">
+        <div class="group-title">123 云盘账号</div>
+        <div id="pan-accounts-grid" class="account-grid"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 磁力库 -->
+  <section id="view-library" class="view">
+    <div class="section-head centered-head">
+      <h1>磁力库</h1>
+      <p class="sub">全量入库归档，支持按频道、番组、体积筛选并一键下载</p>
+    </div>
+    <div class="card">
+      <form id="lib-filters" class="filters">
+        <label>频道/群组
+          <select name="source_id" id="lib-source-select"><option value="">全部</option></select>
+        </label>
+        <label>状态
+          <select name="state">
+            <option value="">全部</option>
+            <option value="new">未排队</option>
+            <option value="queued">排队中</option>
+            <option value="slow_wait">低速等待区</option>
+            <option value="downloading,submitting">下载中</option>
+            <option value="done">已完成</option>
+            <option value="failed">失败</option>
+            <option value="cancelled">已取消</option>
+            <option value="ignored">已忽略</option>
+            <option value="removed">任务被删除</option>
+          </select>
+        </label>
+        <label>来源
+          <select name="origin">
+            <option value="">全部</option>
+            <option value="realtime">实时</option>
+            <option value="scan">历史扫描</option>
+          </select>
+        </label>
+        <label>番组 <input name="bangumi" list="bangumi-list" placeholder="番组名"></label>
+        <datalist id="bangumi-list"></datalist>
+        <label>发布组 <input name="subgroup" list="subgroup-list" placeholder="发布组"></label>
+        <datalist id="subgroup-list"></datalist>
+        <label>关键词 <input name="q" placeholder="标题 / hash"></label>
+        <label>体积 (GB)
+          <span class="range"><input name="min_gb" type="number" step="0.1" min="0" placeholder="最小"> - <input name="max_gb" type="number" step="0.1" min="0" placeholder="最大"></span>
+        </label>
+        <label>排序
+          <select name="sort">
+            <option value="msg_desc">消息从新到旧</option>
+            <option value="msg_asc">消息从旧到新</option>
+            <option value="size_desc">体积从大到小</option>
+            <option value="size_asc">体积从小到大</option>
+          </select>
+        </label>
+        <div class="filter-btns">
+          <button type="submit" class="btn primary">筛选</button>
+          <button type="button" id="lib-reset" class="btn">重置</button>
+        </div>
+      </form>
+      <div class="toolbar">
+        <button type="button" id="bulk-enqueue" class="btn primary">选中加入队列</button>
+        <button type="button" id="bulk-dequeue" class="btn">移出队列</button>
+        <button type="button" id="bulk-ignore" class="btn">忽略选中</button>
+        <span class="sep"></span>
+        <button type="button" id="filter-enqueue" class="btn accent">一键全部下载（当前筛选）</button>
+        <span id="lib-total" class="muted" style="margin-left:auto"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="table" id="lib-table">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="lib-check-all"></th>
+              <th>状态</th><th>标题</th><th>频道</th><th>番组</th><th>体积</th><th>进度</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button type="button" id="lib-prev" class="btn small">上一页</button>
+        <span id="lib-page-info" class="muted"></span>
+        <button type="button" id="lib-next" class="btn small">下一页</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 队列 -->
+  <section id="view-queue" class="view">
+    <div class="section-head centered-head">
+      <h1>下载队列</h1>
+      <p class="sub" id="queue-sub">正在调度与等待提交的任务</p>
+      <div class="head-actions">
+        <button type="button" id="queue-toggle" class="btn primary">暂停队列</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>下载中 / 提交中</h2></div>
+      <div id="q-active" class="list"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>排队中（快车道） <span id="q-count" class="muted"></span></h2></div>
+      <div id="q-queued" class="list"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>低速等待区（单线集中下载） <span id="q-slow-count" class="muted"></span></h2></div>
+      <div id="q-slow" class="list"></div>
+    </div>
+  </section>
+
+  <!-- 失败 -->
+  <section id="view-failures" class="view">
+    <div class="section-head centered-head">
+      <h1>失败任务</h1>
+      <p class="sub">可重新入队、忽略或清理 123 云盘任务记录</p>
+      <div class="head-actions">
+        <button type="button" id="fail-retry-all" class="btn primary">全部重试</button>
+        <button type="button" id="fail-ignore-all" class="btn">全部忽略</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table class="table" id="fail-table">
+          <thead><tr><th>标题</th><th>失败原因</th><th>尝试次数</th><th>操作</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 策略设置 -->
+  <section id="view-settings" class="view">
+    <div class="section-head centered-head">
+      <h1>调度策略</h1>
+      <p class="sub">全局并发、重试退避、空间下限与扫描间隔</p>
+    </div>
+    <div class="card narrow-card">
+      <form id="policy-form" class="policy-grid">
+        <label class="inline-check"><input name="realtime_auto_download" type="checkbox"> 实时新消息自动入队下载（关闭后仅入库）</label>
+        <label class="inline-check"><input name="fast_probe_enabled" type="checkbox"> 开启秒存优先探测（非秒存任务自动移入低速等待区）</label>
+        <label>秒存探测等待（秒） <input name="fast_probe_sec" type="number" min="10" max="300"></label>
+        <label>低速区并发数（默认 1） <input name="slow_concurrency" type="number" min="1" max="10"></label>
+        <label>低速区无进度超时（分钟） <input name="slow_stall_min" type="number" min="0"></label>
+        <label>单账号最大并发数 <input name="max_in_flight" type="number" min="1" max="50"></label>
+        <label>两次提交间隔（秒） <input name="submit_interval_sec" type="number" min="1"></label>
+        <label>最大重试次数 <input name="max_retries" type="number" min="0" max="20"></label>
+        <label>无进度超时取消（小时） <input name="stall_hours" type="number" min="0"></label>
+        <label>最低剩余空间（GB） <input name="min_free_gb" type="number" min="0"></label>
+        <label>连续失败熔断次数 <input name="breaker_failures" type="number" min="1"></label>
+        <label>熔断冷却时间（分钟） <input name="breaker_cooldown_min" type="number" min="1"></label>
+        <label>历史扫描每批间隔（秒） <input name="scan_batch_interval_sec" type="number" min="0.2" step="0.1"></label>
+        <label>实时对账间隔（秒） <input name="reconcile_interval_sec" type="number" min="60"></label>
+        <div class="policy-actions"><button type="submit" class="btn primary">保存策略</button></div>
+      </form>
+    </div>
+  </section>
+</main>
+
+<!-- 通用毛玻璃弹窗 -->
+<div id="modal-backdrop" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h3 id="modal-title"></h3>
+      <button type="button" id="modal-close" class="icon-btn" aria-label="关闭">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="modal-body" class="modal-body"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
